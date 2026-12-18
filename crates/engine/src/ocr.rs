@@ -384,6 +384,47 @@ fn tesseract_engine_now(configured: Option<&str>) -> Probe {
     known.map_or(Probe::Pending, Probe::Known)
 }
 
+/// The languages the installed Tesseract reads, as (settings code, English name) pairs sorted by
+/// name, for a language picker: an allow-listed pack by its ISO code (`it`), any other by its
+/// pack name (`lat`). Never waits: `None` while the first probe runs, and when no program
+/// answers (the probe is then started in the background, like [`engine_unavailable_reason`]).
+pub fn tesseract_languages_now(settings: &OcrSettings) -> Option<Vec<(String, String)>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Probe::Known(Some(engine)) = tesseract_engine_now(configured_tesseract(settings).as_deref()) else {
+            return None;
+        };
+        let mut langs: Vec<(String, String)> =
+            engine.languages().iter().filter_map(|(pack, _)| pdfcraft_ocr::tesseract::pack_language(pack)).collect();
+        langs.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        langs.dedup_by(|a, b| a.0 == b.0);
+        (!langs.is_empty()).then_some(langs)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = settings;
+        None
+    }
+}
+
+/// Whether `code` may be kept as a recognition language: one of [`LANGUAGES`], or (where
+/// Tesseract runs) shaped like a Tesseract pack name, which is checked against the installed
+/// packs when a reading starts. Lets a remembered Tesseract language survive a restart before
+/// the program has been probed.
+pub fn is_language_code(code: &str) -> bool {
+    if LANGUAGES.iter().any(|(c, _)| *c == code) {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        pdfcraft_ocr::tesseract::is_pack_name(code)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
+}
+
 /// Whether the Tesseract probe is running in the background right now. The interface asks it
 /// while it shows an engine choice that read as "still checking", to look again soon.
 pub fn engine_probe_running() -> bool {

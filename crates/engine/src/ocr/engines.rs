@@ -112,14 +112,15 @@ fn built_in_languages() -> Vec<String> {
     LANGUAGES.iter().map(|(c, _)| (*c).to_string()).collect()
 }
 
-/// The allow-listed codes whose pack the found Tesseract reports.
+/// The settings codes of every language pack the found Tesseract reports: an allow-listed pack
+/// by its ISO code (`ita` → `it`), any other by its own name (`lat`); orientation detection and
+/// the like are left out. Waits for the (cached) probe.
 #[cfg(not(target_arch = "wasm32"))]
 fn installed_tesseract_languages(settings: &OcrSettings) -> Vec<String> {
     let Some(engine) = super::tesseract_engine(super::configured_tesseract(settings).as_deref()) else {
         return Vec::new();
     };
-    let packs = engine.languages();
-    pdfcraft_ocr::tesseract::LANGUAGE_CODES.iter().filter(|(_, t)| packs.iter().any(|(p, _)| p == t)).map(|(c, _)| (*c).to_string()).collect()
+    engine.languages().iter().filter_map(|(pack, _)| pdfcraft_ocr::tesseract::pack_language(pack)).map(|(code, _)| code).collect()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -175,18 +176,41 @@ pub fn addon_unrunnable(m: &addons::OcrModel) -> Option<String> {
 }
 
 /// The language codes `engine` reads: an add-on's stated languages (the built-in ones when it
-/// states none), or the allow-listed Tesseract codes (the packs are checked when it runs).
+/// states none), or for Tesseract the language packs the installed program reports (the
+/// allow-listed codes when no program answers; the packs are checked again when it runs).
 /// Automatic offers only its first engine's codes: the second engine reads only when the first
-/// reading is weak, and may not be installed, so it never stands in for a language.
-pub fn offered_languages(engine: EngineChoice, addon: Option<&[String]>) -> Vec<String> {
+/// reading is weak, and may not be installed, so it never stands in for a language. Asking for
+/// Tesseract waits for its (cached) probe: tools and jobs call it, never the UI thread.
+pub fn offered_languages(engine: EngineChoice, addon: Option<&[String]>, settings: &OcrSettings) -> Vec<String> {
     let ocrs = || addon.filter(|l| !l.is_empty()).map_or_else(built_in_languages, <[String]>::to_vec);
     match engine {
         EngineChoice::Ocrs | EngineChoice::Auto => ocrs(),
         #[cfg(not(target_arch = "wasm32"))]
-        EngineChoice::Tesseract => pdfcraft_ocr::tesseract::LANGUAGE_CODES.iter().map(|(c, _)| (*c).to_string()).collect(),
+        EngineChoice::Tesseract => {
+            let installed = installed_tesseract_languages(settings);
+            if installed.is_empty() { pdfcraft_ocr::tesseract::LANGUAGE_CODES.iter().map(|(c, _)| (*c).to_string()).collect() } else { installed }
+        }
         #[cfg(target_arch = "wasm32")]
-        EngineChoice::Tesseract => Vec::new(),
+        EngineChoice::Tesseract => {
+            let _ = settings;
+            Vec::new()
+        }
     }
+}
+
+/// A requested code as [`offered_languages`] names it: an allow-listed Tesseract pack (`ita`)
+/// counts as its ISO code (`it`).
+#[cfg(not(target_arch = "wasm32"))]
+fn offered_form(code: &str) -> String {
+    pdfcraft_ocr::tesseract::LANGUAGE_CODES
+        .iter()
+        .find(|(_, t)| t.eq_ignore_ascii_case(code))
+        .map_or_else(|| code.to_string(), |(iso, _)| (*iso).to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn offered_form(code: &str) -> String {
+    code.to_string()
 }
 
 /// The codes of `language` that `engine` (reading `addon`'s languages, if one is named) does not
@@ -195,10 +219,10 @@ pub fn offered_languages(engine: EngineChoice, addon: Option<&[String]>) -> Vec<
 /// # Errors
 ///
 /// The set's syntax error ([`pdfcraft_ocr::languages::parse_set`]).
-pub fn unread_languages(language: &str, engine: EngineChoice, addon: Option<&[String]>) -> Result<Vec<String>, String> {
-    let offered = offered_languages(engine, addon);
+pub fn unread_languages(language: &str, engine: EngineChoice, addon: Option<&[String]>, settings: &OcrSettings) -> Result<Vec<String>, String> {
+    let offered = offered_languages(engine, addon, settings);
     let codes = pdfcraft_ocr::languages::parse_set(language)?;
-    Ok(codes.into_iter().filter(|c| !offered.iter().any(|o| o.eq_ignore_ascii_case(c))).collect())
+    Ok(codes.into_iter().filter(|c| !offered.iter().any(|o| o.eq_ignore_ascii_case(&offered_form(c)) || o.eq_ignore_ascii_case(c))).collect())
 }
 
 /// Refuse a set of languages (`en+fr`) the chosen engine does not read in full, and any code an
@@ -208,11 +232,11 @@ pub(crate) fn check_language_set(settings: &OcrSettings, addon: Option<&[String]
     if addon.is_none() && !pdfcraft_ocr::languages::is_set(&settings.language) {
         return Ok(());
     }
-    let unread = unread_languages(&settings.language, settings.engine, addon)?;
+    let unread = unread_languages(&settings.language, settings.engine, addon, settings)?;
     if unread.is_empty() {
         return Ok(());
     }
-    let offered = offered_languages(settings.engine, addon);
+    let offered = offered_languages(settings.engine, addon, settings);
     Err(format!("the engine does not read {} (it reads {}); nothing was read", unread.join(", "), offered.join(", ")))
 }
 
@@ -406,8 +430,32 @@ mod tests {
         {
             settings.language = "en+fr".into();
             settings.engine = EngineChoice::Tesseract;
+            // No program answers: the allow-listed codes are offered.
+            settings.tesseract_path = Some("/nonexistent/pdfcraft-test/tesseract".into());
             assert!(check_language_set(&settings, None).is_ok());
         }
+    }
+
+    /// With a program that answers, Tesseract offers the packs it lists: one outside the
+    /// allow-list is read by name, and a set is held to what is installed.
+    #[cfg(unix)]
+    #[test]
+    fn tesseract_offers_the_packs_the_program_lists() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pdfcraft-fake-tesseract-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("tesseract");
+        std::fs::write(&program, "#!/bin/sh\nprintf 'List of available languages in \"/x/\" (3):\\neng\\nlat\\nosd\\n'\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let settings =
+            OcrSettings { engine: EngineChoice::Tesseract, tesseract_path: Some(program.to_string_lossy().into_owned()), ..Default::default() };
+        let offered = offered_languages(EngineChoice::Tesseract, None, &settings);
+        assert!(offered.contains(&"lat".to_string()) && offered.contains(&"en".to_string()), "{offered:?}");
+        assert!(!offered.contains(&"osd".to_string()), "orientation detection is not a language");
+        assert!(check_language_set(&OcrSettings { language: "en+lat".into(), ..settings.clone() }, None).is_ok());
+        assert!(check_language_set(&OcrSettings { language: "en+fr".into(), ..settings.clone() }, None).is_err(), "fr is not installed");
+        assert!(unread_languages("eng+lat", EngineChoice::Tesseract, None, &settings).unwrap().is_empty(), "a pack name counts as its code");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

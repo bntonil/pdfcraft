@@ -110,7 +110,7 @@ impl OcrDraft {
     /// Restore from the preferences JSON (`ocr` object); unknown or malformed values keep the
     /// defaults, like every other restored setting.
     pub fn apply_pref(&mut self, v: &serde_json::Value) {
-        if let Some(l) = v["language"].as_str().filter(|l| LANGUAGES.iter().any(|x| x.0 == *l)) {
+        if let Some(l) = v["language"].as_str().filter(|l| pdfcraft_engine::ocr::is_language_code(l)) {
             self.language = l.to_string();
         }
         if let Some(e) = v["engine"].as_str() {
@@ -278,6 +278,37 @@ fn engine_unavailable_text(engine: EngineChoice) -> Option<String> {
     })
 }
 
+/// The Document language choices for `engine`, as (code, name in the interface's language),
+/// keeping `current` valid: Tesseract offers the language packs the installed program reads
+/// (once its background probe has answered); the built-in engine and Automatic offer the
+/// built-in languages. While Tesseract is still being checked the built-in languages are shown
+/// with `current` kept beside them, so a remembered choice survives; otherwise a `current` the
+/// list lacks becomes English (or the first entry). Returns the list and the code to select.
+pub(crate) fn language_choices(engine: EngineChoice, current: &str) -> (Vec<(String, String)>, String) {
+    let built_in = || LANGUAGES.iter().map(|(code, name)| ((*code).to_string(), tl!(*name).to_string())).collect::<Vec<_>>();
+    let tesseract = (engine == EngineChoice::Tesseract).then(|| pdfcraft_engine::ocr::tesseract_languages_now(&OcrSettings::default()));
+    let mut list = match tesseract {
+        Some(Some(langs)) => langs.into_iter().map(|(code, name)| (code, tl!(&name).to_string())).collect(),
+        Some(None) => {
+            let mut list = built_in();
+            if !list.iter().any(|(c, _)| c == current) && pdfcraft_engine::ocr::is_language_code(current) {
+                list.push((current.to_string(), current.to_string()));
+            }
+            list
+        }
+        None => built_in(),
+    };
+    if list.is_empty() {
+        list = built_in();
+    }
+    let chosen = if list.iter().any(|(c, _)| c == current) {
+        current.to_string()
+    } else {
+        list.iter().find(|(c, _)| c == "en").or(list.first()).map(|(c, _)| c.clone()).unwrap_or_default()
+    };
+    (list, chosen)
+}
+
 /// The values the Recognize Text dialog opens with: the draft's choices, the pages as a range.
 fn fields_from(d: &OcrDraft, count: usize) -> DialogFields {
     let mut f = DialogFields::new();
@@ -315,7 +346,7 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
             _ => {}
         }
     }
-    if let Some(l) = fields.text("language").filter(|l| LANGUAGES.iter().any(|x| x.0 == *l)) {
+    if let Some(l) = fields.text("language").filter(|l| pdfcraft_engine::ocr::is_language_code(l)) {
         d.language = l.to_string();
     }
     if let Some(e) = fields.text("engine") {
@@ -356,7 +387,11 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
     let reason = engine_unavailable_text(engine);
 
-    let languages = LANGUAGES.iter().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
+    let (language_list, language) = language_choices(engine, fields.text("language").unwrap_or_default());
+    if fields.text("language") != Some(language.as_str()) {
+        fields.set("language", language);
+    }
+    let languages = language_list.into_iter().map(|(code, name)| (code, name.into())).collect();
     let engine_names = |choice: EngineChoice| match choice {
         EngineChoice::Auto => tl!("Automatic"),
         EngineChoice::Ocrs => tl!("Built-in"),

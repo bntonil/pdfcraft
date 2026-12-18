@@ -112,9 +112,9 @@ fn addon_name(name: &str) -> std::result::Result<String, String> {
 fn checked_language(language: &str, settings: &OcrSettings) -> Result<String> {
     let codes = languages::parse_set(language).map_err(ToolError::InvalidArgs)?;
     if settings.model.is_none() {
-        let unread = engines::unread_languages(language, settings.engine, None).map_err(ToolError::InvalidArgs)?;
+        let unread = engines::unread_languages(language, settings.engine, None, settings).map_err(ToolError::InvalidArgs)?;
         if !unread.is_empty() {
-            let offered = engines::offered_languages(settings.engine, None);
+            let offered = engines::offered_languages(settings.engine, None, settings);
             return Err(ToolError::InvalidArgs(format!(
                 "unsupported language {} for engine {} (supported: {})",
                 unread.join(", "),

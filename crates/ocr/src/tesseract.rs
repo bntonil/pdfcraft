@@ -3,8 +3,8 @@
 //! downloaded. The whole module is compiled out for wasm32, where nothing may spawn.
 //!
 //! Security posture (hard rules): the program path comes from the PATH or a user-configured
-//! location, never from document data; the language code is allow-listed before it reaches a
-//! process; the page image goes to a private temp file (a fresh 0700 directory holding a 0600
+//! location, never from document data; the language code reaches a process only when it is
+//! allow-listed or is a pack name the program itself listed (`--list-langs`); the page image goes to a private temp file (a fresh 0700 directory holding a 0600
 //! file on Unix) that is deleted afterwards; the run has a timeout and an output size cap; and
 //! every failure comes back through [`OcrError`] with its cause named.
 
@@ -59,6 +59,212 @@ pub const LANGUAGE_NAMES: &[(&str, &str)] = &[
     ("ar", "Arabic"),
     ("nl", "Dutch"),
 ];
+
+/// English names for the tessdata packs Tesseract ships (`--list-langs` codes). A pack missing
+/// here is shown by its code.
+const PACK_NAMES: &[(&str, &str)] = &[
+    ("afr", "Afrikaans"),
+    ("amh", "Amharic"),
+    ("ara", "Arabic"),
+    ("asm", "Assamese"),
+    ("aze", "Azerbaijani"),
+    ("aze_cyrl", "Azerbaijani (Cyrillic)"),
+    ("bel", "Belarusian"),
+    ("ben", "Bengali"),
+    ("bod", "Tibetan"),
+    ("bos", "Bosnian"),
+    ("bre", "Breton"),
+    ("bul", "Bulgarian"),
+    ("cat", "Catalan"),
+    ("ceb", "Cebuano"),
+    ("ces", "Czech"),
+    ("chi_sim", "Chinese (Simplified)"),
+    ("chi_sim_vert", "Chinese (Simplified, vertical)"),
+    ("chi_tra", "Chinese (Traditional)"),
+    ("chi_tra_vert", "Chinese (Traditional, vertical)"),
+    ("chr", "Cherokee"),
+    ("cos", "Corsican"),
+    ("cym", "Welsh"),
+    ("dan", "Danish"),
+    ("deu", "German"),
+    ("deu_latf", "German (Fraktur)"),
+    ("div", "Dhivehi"),
+    ("dzo", "Dzongkha"),
+    ("ell", "Greek"),
+    ("eng", "English"),
+    ("enm", "Middle English"),
+    ("epo", "Esperanto"),
+    ("est", "Estonian"),
+    ("eus", "Basque"),
+    ("fao", "Faroese"),
+    ("fas", "Persian"),
+    ("fil", "Filipino"),
+    ("fin", "Finnish"),
+    ("fra", "French"),
+    ("frk", "German (Fraktur, legacy)"),
+    ("frm", "Middle French"),
+    ("fry", "Western Frisian"),
+    ("gla", "Scottish Gaelic"),
+    ("gle", "Irish"),
+    ("glg", "Galician"),
+    ("grc", "Ancient Greek"),
+    ("guj", "Gujarati"),
+    ("hat", "Haitian Creole"),
+    ("heb", "Hebrew"),
+    ("hin", "Hindi"),
+    ("hrv", "Croatian"),
+    ("hun", "Hungarian"),
+    ("hye", "Armenian"),
+    ("iku", "Inuktitut"),
+    ("ind", "Indonesian"),
+    ("isl", "Icelandic"),
+    ("ita", "Italian"),
+    ("ita_old", "Italian (old)"),
+    ("jav", "Javanese"),
+    ("jpn", "Japanese"),
+    ("jpn_vert", "Japanese (vertical)"),
+    ("kan", "Kannada"),
+    ("kat", "Georgian"),
+    ("kat_old", "Georgian (old)"),
+    ("kaz", "Kazakh"),
+    ("khm", "Khmer"),
+    ("kir", "Kyrgyz"),
+    ("kmr", "Northern Kurdish"),
+    ("kor", "Korean"),
+    ("kor_vert", "Korean (vertical)"),
+    ("lao", "Lao"),
+    ("lat", "Latin"),
+    ("lav", "Latvian"),
+    ("lit", "Lithuanian"),
+    ("ltz", "Luxembourgish"),
+    ("mal", "Malayalam"),
+    ("mar", "Marathi"),
+    ("mkd", "Macedonian"),
+    ("mlt", "Maltese"),
+    ("mon", "Mongolian"),
+    ("mri", "Maori"),
+    ("msa", "Malay"),
+    ("mya", "Burmese"),
+    ("nep", "Nepali"),
+    ("nld", "Dutch"),
+    ("nor", "Norwegian"),
+    ("oci", "Occitan"),
+    ("ori", "Odia"),
+    ("pan", "Punjabi"),
+    ("pol", "Polish"),
+    ("por", "Portuguese"),
+    ("pus", "Pashto"),
+    ("que", "Quechua"),
+    ("ron", "Romanian"),
+    ("rus", "Russian"),
+    ("san", "Sanskrit"),
+    ("sin", "Sinhala"),
+    ("slk", "Slovak"),
+    ("slv", "Slovenian"),
+    ("snd", "Sindhi"),
+    ("spa", "Spanish"),
+    ("spa_old", "Spanish (old)"),
+    ("sqi", "Albanian"),
+    ("srp", "Serbian"),
+    ("srp_latn", "Serbian (Latin)"),
+    ("sun", "Sundanese"),
+    ("swa", "Swahili"),
+    ("swe", "Swedish"),
+    ("syr", "Syriac"),
+    ("tam", "Tamil"),
+    ("tat", "Tatar"),
+    ("tel", "Telugu"),
+    ("tgk", "Tajik"),
+    ("tha", "Thai"),
+    ("tir", "Tigrinya"),
+    ("ton", "Tongan"),
+    ("tur", "Turkish"),
+    ("uig", "Uyghur"),
+    ("ukr", "Ukrainian"),
+    ("urd", "Urdu"),
+    ("uzb", "Uzbek"),
+    ("uzb_cyrl", "Uzbek (Cyrillic)"),
+    ("vie", "Vietnamese"),
+    ("yid", "Yiddish"),
+    ("yor", "Yoruba"),
+];
+
+/// Packs `--list-langs` reports that are not a language to read a page in: orientation and
+/// script detection, and the equation model.
+const NOT_LANGUAGES: &[&str] = &["osd", "equ"];
+
+/// The longest pack name taken as a language code.
+const MAX_PACK_NAME: usize = 64;
+
+/// Whether `code` is shaped like a tessdata pack name (`ita`, `chi_sim`, `script/Latin`): ASCII
+/// letters, digits and `_`, with at most one `/` between two such parts. Nothing else (no
+/// dots, no leading `/`, no `-`, which Tesseract would read as an option) can be one.
+#[must_use]
+pub fn is_pack_name(code: &str) -> bool {
+    let part = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    code.len() <= MAX_PACK_NAME && code.split('/').count() <= 2 && code.split('/').all(part)
+}
+
+/// The settings code and English name of an installed pack, as the language picker shows it:
+/// an allow-listed pack by its ISO code (`ita` → `it`, "Italian"), any other by its own name
+/// ("Latin" for `lat`, the code itself when unnamed). `None` for packs that are not a language
+/// ([`NOT_LANGUAGES`]) or not shaped like a pack name.
+#[must_use]
+pub fn pack_language(pack: &str) -> Option<(String, String)> {
+    if NOT_LANGUAGES.contains(&pack) || !is_pack_name(pack) {
+        return None;
+    }
+    if let Some((iso, _)) = LANGUAGE_CODES.iter().find(|(_, t)| *t == pack) {
+        let name = LANGUAGE_NAMES.iter().find(|(k, _)| k == iso).map_or(pack, |(_, n)| n);
+        return Some(((*iso).to_string(), name.to_string()));
+    }
+    let name = match pack.strip_prefix("script/") {
+        Some(script) => format!("{script} script"),
+        None => PACK_NAMES.iter().find(|(k, _)| *k == pack).map_or_else(|| pack.to_string(), |(_, n)| (*n).to_string()),
+    };
+    Some((pack.to_string(), name))
+}
+
+/// The pack a settings code names among `installed` (the program's `--list-langs` codes, or
+/// settings codes): the allow-listed mapping first, then the code as an installed pack, exactly
+/// as the program reported it. `None` when neither holds.
+fn installed_pack<'a>(code: &'a str, installed: &[(String, String)]) -> Option<&'a str> {
+    let c = code.trim();
+    let lower = c.to_ascii_lowercase();
+    if let Some((_, tess)) = LANGUAGE_CODES.iter().find(|(k, _)| *k == lower) {
+        return Some(tess);
+    }
+    (is_pack_name(c) && installed.iter().any(|(have, _)| have == c)).then_some(c)
+}
+
+/// [`language_arg`] for a program that reports `installed`: besides the allow-listed codes, a
+/// code naming one of the installed packs (`lat`, `ita_old`) is read as that pack. Only an
+/// allow-listed code or a name the program itself listed ever reaches the process. One unknown
+/// code keeps the single-language fallback (English); in a set it is an error.
+///
+/// # Errors
+///
+/// [`OcrError::Recognize`] for a malformed set or a code that is neither allow-listed nor installed.
+pub fn language_arg_installed(language: &str, installed: &[(String, String)]) -> Result<String, OcrError> {
+    if !crate::languages::is_set(language) {
+        return Ok(installed_pack(language, installed).unwrap_or("eng").to_string());
+    }
+    let mut out: Vec<&str> = Vec::new();
+    for code in crate::languages::parse_set(language).map_err(OcrError::Recognize)? {
+        let Some(tess) = LANGUAGE_CODES
+            .iter()
+            .find(|(k, _)| *k == code)
+            .map(|(_, t)| *t)
+            .or_else(|| installed.iter().find(|(have, _)| have.eq_ignore_ascii_case(&code) && is_pack_name(have)).map(|(have, _)| have.as_str()))
+        else {
+            return Err(OcrError::Recognize(format!("Tesseract has no language pack {code:?} installed")));
+        };
+        if !out.contains(&tess) {
+            out.push(tess);
+        }
+    }
+    Ok(out.join("+"))
+}
 
 /// Map a settings language code to a Tesseract one: trimmed, case-insensitive, allow-listed;
 /// anything unknown falls back to `"eng"`.
@@ -364,7 +570,7 @@ impl TesseractCli {
         Ok(codes
             .into_iter()
             .map(|c| {
-                let name = LANGUAGE_NAMES.iter().find(|(k, _)| *k == c.as_str()).map(|(_, n)| (*n).to_string()).unwrap_or_else(|| c.clone());
+                let name = pack_language(&c).map_or_else(|| c.clone(), |(_, n)| n);
                 (c, name)
             })
             .collect())
@@ -522,7 +728,13 @@ impl Recognizer for TesseractCli {
 
     /// Write the page as a PNG and read it back as TSV.
     fn recognize(&self, image: &OcrImage, options: &RecognizeOptions) -> Result<Vec<Line>, OcrError> {
-        let lang = language_arg(&options.language)?;
+        // A code naming an installed pack (`lat`) is read as that pack; a pack installed since the
+        // list was read is found by one refresh.
+        let lang = match language_arg_installed(&options.language, &self.languages()) {
+            Ok(lang) => lang,
+            Err(_) if self.refresh().is_ok() => language_arg_installed(&options.language, &self.languages())?,
+            Err(e) => return Err(e),
+        };
         if crate::languages::is_set(&lang) {
             let mut missing = missing_packs(&lang, &self.languages());
             // A pack may have been installed since the list was read.
@@ -773,6 +985,33 @@ mod tests {
         assert!(language_arg("en+;rm").is_err());
         let all = LANGUAGE_CODES.iter().map(|(k, _)| *k).collect::<Vec<_>>().join("+");
         assert!(language_arg(&all).is_err(), "more languages than one reading combines");
+    }
+
+    /// A pack the program listed is read by its own name; one it did not list never reaches the
+    /// process, and nothing shaped unlike a pack name does even when a program reports it.
+    #[test]
+    fn installed_packs_are_read_as_named_and_nothing_else_reaches_the_process() {
+        let installed = |codes: &[&str]| codes.iter().map(|c| ((*c).to_string(), (*c).to_string())).collect::<Vec<_>>();
+        let langs = installed(&["eng", "ita", "lat", "osd", "script/Latin", "../evil", "-c"]);
+        assert_eq!(language_arg_installed("lat", &langs).unwrap(), "lat");
+        assert_eq!(language_arg_installed("it", &langs).unwrap(), "ita", "allow-listed codes still map");
+        assert_eq!(language_arg_installed("ita", &langs).unwrap(), "ita", "a pack name of an allow-listed language too");
+        assert_eq!(language_arg_installed("script/Latin", &langs).unwrap(), "script/Latin");
+        assert_eq!(language_arg_installed("lat+it", &langs).unwrap(), "lat+ita");
+        assert_eq!(language_arg_installed("fin", &langs).unwrap(), "eng", "one pack not installed keeps the fallback");
+        assert!(language_arg_installed("lat+fin", &langs).is_err(), "in a set it is refused");
+        for hostile in ["../evil", "-c", "lat;rm", "a/b/c", ""] {
+            let arg = language_arg_installed(hostile, &langs).unwrap_or_default();
+            assert!(arg.is_empty() || arg == "eng", "{hostile:?} reached the process as {arg:?}");
+        }
+    }
+
+    #[test]
+    fn the_picker_shows_languages_not_detection_packs() {
+        assert_eq!(pack_language("ita").map(|(c, _)| c).as_deref(), Some("it"), "an allow-listed pack by its settings code");
+        assert_eq!(pack_language("lat").map(|(c, _)| c).as_deref(), Some("lat"));
+        assert!(pack_language("osd").is_none() && pack_language("../x").is_none());
+        assert!(pack_language("xyz").is_some_and(|(c, n)| c == n), "an unnamed pack shows its code");
     }
 
     #[test]

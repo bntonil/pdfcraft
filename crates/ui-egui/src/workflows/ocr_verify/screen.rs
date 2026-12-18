@@ -200,8 +200,9 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     let (running, rereading, can_reject) = (v.phase == Phase::Running, v.reread.is_some(), v.can_reject());
     let page_done = review && v.review.verified_pages.contains(&v.current);
 
-    let languages: Vec<Entry<String>> =
-        pdfcraft_engine::ocr::LANGUAGES.iter().map(|(code, name)| Entry::new((*code).to_string(), language_name(code, name))).collect();
+    let (language_list, language) = crate::workflows::ocr_ui::language_choices(d.engine, &d.language);
+    d.language = language;
+    let languages: Vec<Entry<String>> = language_list.iter().map(|(code, name)| Entry::new(code.clone(), language_name(code, name))).collect();
     let engines = engine_entries();
     let strategies = [
         (MergeStrategy::PrimaryOnly, tl!("Use the chosen engine's reading alone")),
